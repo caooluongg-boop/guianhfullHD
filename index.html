@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Gửi Ảnh Gốc</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,sans-serif;background:#f5f4ee;color:#1f1e1d;min-height:100vh}
+.wrap{max-width:720px;margin:0 auto;padding:20px 16px}
+h1{font-size:22px;margin-bottom:16px}
+.card{background:#fff;border:1px solid #e3e1d8;border-radius:14px;padding:16px;margin-bottom:14px}
+button,.btn{background:#c96442;color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:16px;cursor:pointer;width:100%;display:block;text-align:center}
+button.sec,.btn.sec{background:#ebe9df;color:#1f1e1d}
+button:disabled{opacity:.5}
+input[type=text]{width:100%;padding:12px;font-size:22px;letter-spacing:8px;text-align:center;border:1px solid #d6d3c7;border-radius:10px;margin-bottom:10px;background:#fff}
+.row{display:flex;gap:10px;margin-top:10px}
+.room{display:flex;justify-content:space-between;align-items:center}
+.room b{font-size:28px;letter-spacing:6px}
+.small{font-size:13px;color:#6b6a63}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.item{background:#fff;border:1px solid #e3e1d8;border-radius:12px;overflow:hidden}
+.item img{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:#eee}
+.item .ph{width:100%;aspect-ratio:1;background:#eee;display:flex;align-items:center;justify-content:center;font-size:14px;color:#6b6a63}
+.item .meta{padding:8px;font-size:12px;word-break:break-all}
+.item .meta div{color:#6b6a63;margin-top:2px}
+.item button{border-radius:0;padding:9px;font-size:14px}
+.bar{height:3px;background:#c96442;width:0}
+.hide{display:none}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1f1e1d;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:.2s;pointer-events:none}
+#toast.on{opacity:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Gửi Ảnh Gốc</h1>
+
+  <div id="home">
+    <div class="card">
+      <button onclick="create()">Tạo phòng mới</button>
+    </div>
+    <div class="card">
+      <input id="code" type="text" inputmode="numeric" maxlength="6" placeholder="000000">
+      <button class="sec" onclick="join()">Vào phòng</button>
+    </div>
+    <p class="small">Ảnh truyền trực tiếp giữa các máy, giữ nguyên file gốc, không nén, không lưu lên server.</p>
+  </div>
+
+  <div id="room" class="hide">
+    <div class="card room">
+      <div><div class="small">Mã phòng</div><b id="rc"></b></div>
+      <div class="small" id="cnt"></div>
+    </div>
+    <div class="row" style="margin:-4px 0 14px">
+      <button class="sec" onclick="copyText(code,'Đã sao chép mã')">Sao chép mã</button>
+      <button class="sec" onclick="copyText(location.origin+location.pathname+'?r='+code,'Đã sao chép link')">Sao chép link</button>
+    </div>
+    <div class="card">
+      <label class="btn" for="f">Chọn ảnh để gửi</label>
+      <input id="f" type="file" accept="image/*" multiple class="hide">
+      <div class="row"><button class="sec" onclick="saveAll()">Tải tất cả ảnh nhận</button></div>
+    </div>
+    <div id="grid"></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const PFX = 'climg-room-';
+const $ = id => document.getElementById(id);
+let peer, role, code, conns = [], hostConn = null;
+const inc = {}, items = {};
+
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2200)}
+async function copyText(t,msg){
+  try{ await navigator.clipboard.writeText(t) }
+  catch(e){ const i=document.createElement('input'); i.value=t; document.body.appendChild(i); i.select(); document.execCommand('copy'); i.remove() }
+  toast(msg);
+}
+window.addEventListener('load',()=>{
+  const r=new URLSearchParams(location.search).get('r');
+  if(r && /^\d{6}$/.test(r)){ $('code').value=r; join() }
+});
+function rnd(){return String(Math.floor(Math.random()*1e6)).padStart(6,'0')}
+function fmt(n){return n>1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB'}
+function enter(){ $('home').classList.add('hide'); $('room').classList.remove('hide'); $('rc').textContent=code; count() }
+function count(){ $('cnt').textContent = role==='host' ? (conns.length+1)+' người' : 'Đã kết nối' }
+
+function create(n=0){
+  code = rnd();
+  peer = new Peer(PFX+code);
+  peer.on('open',()=>{ role='host'; enter() });
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id' && n<5){ peer.destroy(); create(n+1) }
+    else toast('Lỗi: '+e.type);
+  });
+  peer.on('connection',c=>{
+    c.on('open',()=>{ conns.push(c); count() });
+    c.on('data',d=>onData(d,c));
+    c.on('close',()=>{ conns=conns.filter(x=>x!==c); count() });
+  });
+}
+
+function join(){
+  code = $('code').value.trim();
+  if(code.length!==6) return toast('Nhập đủ 6 số');
+  peer = new Peer();
+  peer.on('open',()=>{
+    const c = peer.connect(PFX+code,{reliable:true,serialization:'binary'});
+    hostConn = c;
+    c.on('open',()=>{ role='guest'; enter() });
+    c.on('data',d=>onData(d,c));
+    c.on('close',()=>toast('Mất kết nối phòng'));
+  });
+  peer.on('error',e=>toast(e.type==='peer-unavailable'?'Phòng không tồn tại':'Lỗi: '+e.type));
+}
+
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+function send(c,obj){
+  c._q = (c._q||Promise.resolve()).then(async()=>{
+    while(c.dataChannel && c.dataChannel.bufferedAmount>4e6) await sleep(30);
+    c.send(obj);
+  });
+  return c._q;
+}
+function targets(){ return role==='host' ? conns : [hostConn] }
+
+$('f').addEventListener('change',async e=>{
+  const files=[...e.target.files]; e.target.value='';
+  for(const f of files) await sendFile(f);
+});
+
+async function sendFile(f){
+  const id = Date.now()+'-'+Math.random().toString(36).slice(2,8);
+  addItem(id,f.name,f.type,f.size,true); setBlob(id,f,true);
+  const T = targets();
+  const meta = {t:'m',id,name:f.name,type:f.type,size:f.size};
+  T.forEach(c=>send(c,meta));
+  const CH=65536;
+  for(let o=0;o<f.size;o+=CH){
+    const buf = await f.slice(o,o+CH).arrayBuffer();
+    T.forEach(c=>send(c,{t:'c',id,d:buf}));
+    items[id].bar.style.width = Math.min(100,(o+CH)/f.size*100)+'%';
+    if(o/CH%8===0) await sleep(0);
+  }
+  T.forEach(c=>send(c,{t:'e',id}));
+  await Promise.all(T.map(c=>c._q));
+  items[id].bar.style.width='0';
+}
+
+function onData(d,from){
+  if(d.t==='m'){ inc[d.id]={...d,parts:[],got:0}; addItem(d.id,d.name,d.type,d.size,false) }
+  else if(d.t==='c'){ const x=inc[d.id]; if(!x)return; x.parts.push(d.d); x.got+=d.d.byteLength; items[d.id].bar.style.width=(x.got/x.size*100)+'%' }
+  else if(d.t==='e'){ const x=inc[d.id]; if(!x)return; setBlob(d.id,new Blob(x.parts,{type:x.type}),false); items[d.id].bar.style.width='0'; delete inc[d.id] }
+  if(role==='host') conns.forEach(c=>{ if(c!==from) send(c,d) });
+}
+
+function addItem(id,name,type,size,mine){
+  const el=document.createElement('div'); el.className='item';
+  el.innerHTML='<div class="bar"></div><div class="ph">Đang nhận...</div><div class="meta"></div><button class="sec" disabled>Tải ảnh gốc</button>';
+  el.querySelector('.meta').innerHTML = name.replace(/</g,'&lt;')+'<div>'+fmt(size)+(mine?' · đã gửi':'')+'</div>';
+  $('grid').prepend(el);
+  items[id]={el,bar:el.querySelector('.bar'),name,mine,blob:null,url:null};
+}
+
+function setBlob(id,blob,mine){
+  const it=items[id]; it.blob=blob; it.url=URL.createObjectURL(blob);
+  const ph=it.el.querySelector('.ph');
+  const img=new Image(); img.src=it.url; ph.replaceWith(img);
+  const b=it.el.querySelector('button'); b.disabled=false;
+  b.onclick=()=>dl(id);
+}
+
+function dl(id){
+  const it=items[id]; const a=document.createElement('a');
+  a.href=it.url; a.download=it.name; document.body.appendChild(a); a.click(); a.remove();
+}
+
+async function saveAll(){
+  const ids=Object.keys(items).filter(i=>!items[i].mine && items[i].blob);
+  if(!ids.length) return toast('Chưa có ảnh nhận');
+  for(const i of ids){ dl(i); await sleep(400) }
+}
+</script>
+</body>
+</html>
